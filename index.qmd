@@ -1,0 +1,528 @@
+---
+title: "Analisis completo de clones de papa"
+author: "Jhan Castro, Luis Silva, Mayra Tarrillo, Juan Torres, Aracely Tuesta, Kevin Gomez"
+format: html
+---
+
+---
+# Diseño: DBCA (Diseño de Bloques Completos al Azar)
+# Tratamientos: 20 clones
+# Bloques: 3 (I, II, III)
+---
+
+# INSTALACIÓN Y CARGA DE PAQUETES
+
+```{r}
+paquetes <- c("readxl", "agricolae", "ggplot2", "dplyr", "tidyr", 
+              "car", "gridExtra", "RColorBrewer", "writexl", "corrplot")
+
+paquetes_faltantes <- paquetes[!(paquetes %in% installed.packages()[,"Package"])]
+if(length(paquetes_faltantes)) install.packages(paquetes_faltantes)
+
+lapply(paquetes, library, character.only = TRUE)
+
+cat("\n==================================================")
+cat("\n    ANÁLISIS DE CLONES DE PAPA - DBCA")
+cat("\n==================================================\n")
+
+```
+
+# IMPORTAR DATOS
+
+```{r}
+library(readxl)
+datos <- read_excel("D:/GIT/mm/Base_de_datos..xlsx")
+View(datos)
+```
+
+# PREPARAR Y VERIFICAR FACTORES
+
+```{r}
+colnames(datos) <- c("BLOQUE", "TRATAMIENTO", 
+                     "Alt_45d", "Alt_60d", "Alt_75d", "Alt_90d", "Alt_105d", "Alt_120d",
+                     "N_tallos", "Porc_emergencia", "Peso_aereo", 
+                     "Area_foliar", "N_tuberculos", "Peso_tuberculos")
+
+datos$BLOQUE <- as.factor(datos$BLOQUE)
+datos$TRATAMIENTO <- as.factor(datos$TRATAMIENTO)
+
+cat("\nBloques:", levels(datos$BLOQUE), "\n")
+cat("Tratamientos:", levels(datos$TRATAMIENTO), "\n")
+
+cat("\nBalance del diseño:\n")
+print(table(datos$BLOQUE, datos$TRATAMIENTO))
+
+cat("\nDatos faltantes por variable:\n")
+print(colSums(is.na(datos)))
+
+```
+
+# MODELO ESTADÍSTICO DEL DISEÑO
+
+```{r}
+cat("\n==================================================")
+cat("\nMODELO ESTADÍSTICO - DBCA")
+cat("\n==================================================")
+cat("\nYij = μ + βj + τi + εij")
+cat("\n\nDonde:")
+cat("\n  Yij = Observación del tratamiento i en el bloque j")
+cat("\n  μ   = Media general")
+cat("\n  βj  = Efecto del bloque j (j = I, II, III)")
+cat("\n  τi  = Efecto del tratamiento i (i = 1, 2, ..., 20)")
+cat("\n  εij = Error experimental ~ N(0, σ²)")
+cat("\n==================================================\n")
+
+```
+
+# ESTADÍSTICA DESCRIPTIVA
+
+```{r}
+cat("\n[3/8] Calculando estadísticas descriptivas...\n")
+
+estadisticas_trat <- function(data, variable) {
+  data %>%
+    group_by(TRATAMIENTO) %>%
+    summarise(
+      n = n(),
+      Media = mean(get(variable), na.rm = TRUE),
+      DE = sd(get(variable), na.rm = TRUE),
+      EE = DE/sqrt(n),
+      CV = (DE/Media)*100,
+      Min = min(get(variable), na.rm = TRUE),
+      Max = max(get(variable), na.rm = TRUE)
+    ) %>%
+    arrange(desc(Media))
+}
+
+variables <- c("Alt_120d", "N_tallos", "Porc_emergencia", "Peso_aereo", 
+               "Area_foliar", "N_tuberculos", "Peso_tuberculos")
+
+nombres_variables <- c("Altura 120 días (m)", "Número de tallos", 
+                       "% Emergencia", "Peso aéreo (kg)", "Área foliar (m²)",
+                       "Número de tubérculos", "Peso de tubérculos (kg)")
+
+lista_estadisticas <- list()
+
+for(i in 1:length(variables)) {
+  cat("\n--- ", nombres_variables[i], " ---\n")
+  est <- estadisticas_trat(datos, variables[i])
+  print(est, n = 20)
+  lista_estadisticas[[variables[i]]] <- est
+}
+
+```
+
+# ANÁLISIS DE VARIANZA (ANOVA)
+
+```{r}
+cat("\n[4/8] Realizando análisis de varianza (ANOVA)...\n")
+
+anova_dbca <- function(data, variable, nombre_var) {
+  cat("\n\n==================================================")
+  cat("\nANOVA:", nombre_var)
+  cat("\n==================================================\n")
+  
+  formula <- as.formula(paste(variable, "~ BLOQUE + TRATAMIENTO"))
+  
+  modelo <- aov(formula, data = data)
+  
+  cat("\nTabla ANOVA:\n")
+  anova_table <- summary(modelo)
+  print(anova_table)
+  
+  mse <- anova_table[[1]]$"Mean Sq"[3]  
+  media_general <- mean(data[[variable]], na.rm = TRUE)
+  cv <- (sqrt(mse) / media_general) * 100
+  
+  cat("\nMedia general:", round(media_general, 4))
+  cat("\nCoeficiente de Variación (CV):", round(cv, 2), "%\n")
+  
+  p_value <- anova_table[[1]]$"Pr(>F)"[2]
+  if(p_value < 0.001) {
+    cat("*** Diferencias altamente significativas entre tratamientos (p < 0.001)\n")
+  } else if(p_value < 0.01) {
+    cat("** Diferencias muy significativas entre tratamientos (p < 0.01)\n")
+  } else if(p_value < 0.05) {
+    cat("* Diferencias significativas entre tratamientos (p < 0.05)\n")
+  } else {
+    cat("No hay diferencias significativas entre tratamientos (p >= 0.05)\n")
+  }
+  
+  return(modelo)
+}
+
+modelos <- list()
+
+for(i in 1:length(variables)) {
+  modelos[[variables[i]]] <- anova_dbca(datos, variables[i], nombres_variables[i])
+}
+
+```
+
+# VERIFICACIÓN DE SUPUESTOS
+
+```{r}
+cat("\n[5/8] Verificando supuestos del ANOVA...\n")
+
+verificar_supuestos <- function(modelo, titulo, variable) {
+  cat("\n\n===== SUPUESTOS:", titulo, "=====\n")
+  
+  par(mfrow = c(2, 2), mar = c(4, 4, 2, 1))
+  plot(modelo, main = paste("Diagnóstico -", titulo))
+  
+  cat("\n1. NORMALIDAD (Shapiro-Wilk):\n")
+  residuos <- residuals(modelo)
+  
+  if(length(residuos) <= 5000) {
+    shapiro <- shapiro.test(residuos)
+    cat("   W =", round(shapiro$statistic, 4), ", p-value =", 
+        format.pval(shapiro$p.value, digits = 4), "\n")
+    
+    if(shapiro$p.value > 0.05) {
+      cat("   ✓ Los residuos siguen distribución normal\n")
+    } else {
+      cat("   ✗ ADVERTENCIA: Posible desviación de la normalidad\n")
+    }
+  } else {
+    cat("   (Muestra muy grande, se omite prueba de Shapiro-Wilk)\n")
+  }
+  
+  cat("\n2. HOMOGENEIDAD DE VARIANZAS (Levene):\n")
+  
+  datos_modelo <- modelo$model
+  variable_respuesta <- datos_modelo[[1]]
+  tratamiento <- datos_modelo$TRATAMIENTO
+  
+  levene <- leveneTest(variable_respuesta ~ tratamiento)
+  print(levene)
+  
+  if(levene$`Pr(>F)`[1] > 0.05) {
+    cat("   ✓ Las varianzas son homogéneas\n")
+  } else {
+    cat("   ✗ ADVERTENCIA: Posible heterogeneidad de varianzas\n")
+  }
+  
+  cat("\n3. INDEPENDENCIA:\n")
+  cat("   Se asume por el diseño experimental aleatorizado\n")
+}
+
+cat("\n--- Verificando supuestos para variables principales ---\n")
+par(ask = FALSE)
+
+verificar_supuestos(modelos[["Alt_120d"]], "Altura 120 días", "Alt_120d")
+verificar_supuestos(modelos[["Peso_tuberculos"]], "Peso de tubérculos", "Peso_tuberculos")
+verificar_supuestos(modelos[["N_tuberculos"]], "Número de tubérculos", "N_tuberculos")
+
+```
+
+# COMPARACIÓN DE MEDIAS - PRUEBA DE TUKEY
+
+```{r}
+cat("\n[6/8] Realizando comparación de medias (Prueba de Tukey)...\n")
+
+comparacion_tukey <- function(data, variable, nombre_var, alpha = 0.05) {
+  cat("\n\n==================================================")
+  cat("\nPRUEBA DE TUKEY (HSD):", nombre_var)
+  cat("\n==================================================\n")
+  
+  formula <- as.formula(paste(variable, "~ BLOQUE + TRATAMIENTO"))
+  modelo <- aov(formula, data = data)
+  
+  tukey <- HSD.test(modelo, "TRATAMIENTO", alpha = alpha, 
+                    group = TRUE, console = FALSE)
+  
+  cat("\nGrupos de Tukey (α = ", alpha, "):\n", sep = "")
+  grupos <- tukey$groups
+  grupos$TRATAMIENTO <- rownames(grupos)
+  grupos <- grupos[order(-grupos[[variable]]), ]
+  print(grupos, row.names = FALSE)
+  
+  cat("\nNúmero de grupos formados:", length(unique(grupos$groups)), "\n")
+  cat("Mejor tratamiento:", grupos$TRATAMIENTO[1], 
+      "con media =", round(grupos[[variable]][1], 4), "\n")
+  
+  return(tukey)
+}
+
+comparaciones <- list()
+
+for(i in 1:length(variables)) {
+  comparaciones[[variables[i]]] <- comparacion_tukey(datos, variables[i], 
+                                                     nombres_variables[i])
+}
+
+```
+
+# PAQUETES Y PREPROCESAMIENTO DE ERRORES (std)
+
+```{r}
+library(ggplot2)
+library(dplyr)
+library(tibble) 
+
+calcular_se <- function(x) {
+  sd(x, na.rm = TRUE) / sqrt(sum(!is.na(x)))
+}
+errores_se <- datos %>%  
+  group_by(TRATAMIENTO) %>%
+  summarise(
+
+    std_Alt_120d = calcular_se(Alt_120d),
+    std_N_tallos = calcular_se(N_tallos),
+    std_Porc_emergencia = calcular_se(Porc_emergencia),
+    std_Peso_aereo = calcular_se(Peso_aereo),
+    std_Area_foliar = calcular_se(Area_foliar),
+    std_N_tuberculos = calcular_se(N_tuberculos),
+    std_Peso_tuberculos = calcular_se(Peso_tuberculos)
+  )
+
+inyectar_std <- function(tukey_result, nombre_variable) {
+  
+  grupos_df <- tukey_result$groups
+  
+  grupos_df <- grupos_df %>% 
+    rownames_to_column(var = "TRATAMIENTO")
+  
+  columna_error_nombre <- paste0("std_", nombre_variable)
+  
+  grupos_df <- grupos_df %>%
+    left_join(
+      select(errores_se, TRATAMIENTO, std = !!sym(columna_error_nombre)), 
+      by = "TRATAMIENTO"
+    )
+  
+  grupos_df <- grupos_df %>%
+    column_to_rownames(var = "TRATAMIENTO")
+  
+  tukey_result$groups <- grupos_df
+  return(tukey_result)
+}
+
+cat("\n[7/8] Inyectando Errores Estándar (SE)...\n")
+
+comparaciones[["Alt_120d"]] <- inyectar_std(comparaciones[["Alt_120d"]], "Alt_120d")
+comparaciones[["N_tallos"]] <- inyectar_std(comparaciones[["N_tallos"]], "N_tallos")
+comparaciones[["Porc_emergencia"]] <- inyectar_std(comparaciones[["Porc_emergencia"]], "Porc_emergencia")
+comparaciones[["Peso_aereo"]] <- inyectar_std(comparaciones[["Peso_aereo"]], "Peso_aereo")
+comparaciones[["Area_foliar"]] <- inyectar_std(comparaciones[["Area_foliar"]], "Area_foliar")
+comparaciones[["N_tuberculos"]] <- inyectar_std(comparaciones[["N_tuberculos"]], "N_tuberculos")
+comparaciones[["Peso_tuberculos"]] <- inyectar_std(comparaciones[["Peso_tuberculos"]], "Peso_tuberculos")
+
+```
+
+# GRÁFICOS
+
+```{r}
+cat("\nGenerando gráficos...\n")
+
+grafico_barras_tukey <- function(tukey_result, variable, titulo, ylab, color_base) {
+  
+  grupos_df <- tukey_result$groups
+  grupos_df$TRATAMIENTO <- rownames(grupos_df)
+  grupos_df <- grupos_df[order(-grupos_df[[variable]]), ]
+  grupos_df$TRATAMIENTO <- factor(grupos_df$TRATAMIENTO, 
+                                  levels = grupos_df$TRATAMIENTO)
+  
+  p <- ggplot(grupos_df, aes(x = TRATAMIENTO, y = get(variable))) +
+    geom_bar(stat = "identity", fill = color_base, alpha = 0.8, width = 0.7) +
+
+    geom_errorbar(aes(ymin = get(variable) - std, 
+                      ymax = get(variable) + std),
+                  width = 0.3, size = 0.7, color = "black") +
+    geom_text(aes(label = groups), 
+              vjust = -1.5, size = 3.5, fontface = "bold") +
+    labs(title = titulo,
+         x = "Clon (Tratamiento)",
+         y = ylab) +
+    theme_classic() +
+    theme(
+      axis.text.x = element_text(angle = 45, hjust = 1, size = 10, face = "bold"),
+      axis.text.y = element_text(size = 11),
+      plot.title = element_text(hjust = 0.5, face = "bold", size = 15),
+      axis.title = element_text(face = "bold", size = 13),
+      panel.grid.major.y = element_line(color = "gray90", size = 0.3)
+    )
+  
+  return(p)
+}
+
+colores <- c("#2E7D32", "#1976D2", "#F57C00", "#7B1FA2", 
+             "#00897B", "#C62828", "#6A1B9A")
+
+graficos <- list()
+
+cat("\nGenerando gráficos individuales...\n")
+
+graficos[[1]] <- grafico_barras_tukey(comparaciones[["Alt_120d"]], "Alt_120d",
+                                      "Altura de Planta a los 120 Días",
+                                      "Altura (m)", colores[1])
+
+graficos[[2]] <- grafico_barras_tukey(comparaciones[["N_tallos"]], "N_tallos",
+                                      "Número de Tallos por Planta",
+                                      "Número de tallos", colores[2])
+
+graficos[[3]] <- grafico_barras_tukey(comparaciones[["Porc_emergencia"]], "Porc_emergencia",
+                                      "Porcentaje de Emergencia",
+                                      "Emergencia (%)", colores[3])
+
+graficos[[4]] <- grafico_barras_tukey(comparaciones[["Peso_aereo"]], "Peso_aereo",
+                                      "Peso Aéreo de la Planta",
+                                      "Peso aéreo (kg)", colores[4])
+
+graficos[[5]] <- grafico_barras_tukey(comparaciones[["Area_foliar"]], "Area_foliar",
+                                      "Área Foliar",
+                                      "Área foliar (m²)", colores[5])
+
+graficos[[6]] <- grafico_barras_tukey(comparaciones[["N_tuberculos"]], "N_tuberculos",
+                                      "Número de Tubérculos por Planta",
+                                      "Número de tubérculos", colores[6])
+
+graficos[[7]] <- grafico_barras_tukey(comparaciones[["Peso_tuberculos"]], "Peso_tuberculos",
+                                      "Peso de Tubérculos por Planta",
+                                      "Peso de tubérculos (kg)", colores[7])
+
+for(i in 1:7) {
+  print(graficos[[i]])
+}
+
+cat("\nGuardando gráficos en alta resolución...\n")
+nombres_graficos <- c("01_Altura_120d", "02_Numero_tallos", "03_Porcentaje_emergencia",
+                      "04_Peso_aereo", "05_Area_foliar", "06_Numero_tuberculos",
+                      "07_Peso_tuberculos")
+
+for(i in 1:7) {
+  ggsave(paste0(nombres_graficos[i], ".png"), graficos[[i]], 
+         width = 14, height = 8, dpi = 300)
+}
+
+```
+
+# GRÁFICO DE EVOLUCIÓN DE ALTURA
+
+```{r}
+cat("\nGenerando gráfico de evolución de altura...\n")
+
+altura_evol <- datos %>%
+  select(BLOQUE, TRATAMIENTO, Alt_45d, Alt_60d, Alt_75d, Alt_90d, Alt_105d, Alt_120d) %>%
+  pivot_longer(cols = starts_with("Alt"),
+               names_to = "Dias",
+               values_to = "Altura") %>%
+  mutate(Dias_num = as.numeric(gsub("Alt_(.*)d", "\\1", Dias)))
+
+altura_media <- altura_evol %>%
+  group_by(TRATAMIENTO, Dias_num) %>%
+  summarise(
+    Media = mean(Altura, na.rm = TRUE),
+    DE = sd(Altura, na.rm = TRUE),
+    EE = DE/sqrt(n()),
+    .groups = "drop"
+  )
+
+top5 <- lista_estadisticas[["Alt_120d"]]$TRATAMIENTO[1:5]
+
+g_evol_top5 <- altura_media %>%
+  filter(TRATAMIENTO %in% top5) %>%
+  ggplot(aes(x = Dias_num, y = Media, color = TRATAMIENTO, group = TRATAMIENTO)) +
+  geom_line(size = 1.3) +
+  geom_point(size = 3.5) +
+  geom_errorbar(aes(ymin = Media - EE, ymax = Media + EE), width = 3) +
+  scale_color_brewer(palette = "Set1", name = "Clon") +
+  labs(title = "Evolución de Altura - Top 5 Clones",
+       x = "Días después de la siembra",
+       y = "Altura (m)") +
+  theme_classic() +
+  theme(
+    legend.position = "right",
+    legend.title = element_text(face = "bold", size = 12),
+    legend.text = element_text(size = 11),
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 15),
+    axis.title = element_text(face = "bold", size = 13),
+    axis.text = element_text(size = 11),
+    panel.grid.major = element_line(color = "gray90", size = 0.3)
+  )
+
+print(g_evol_top5)
+ggsave("08_Evolucion_altura_top5.png", g_evol_top5, width = 12, height = 7, dpi = 300)
+
+g_evol_todos <- ggplot(altura_media, aes(x = Dias_num, y = Media, 
+                                         color = TRATAMIENTO, group = TRATAMIENTO)) +
+  geom_line(size = 0.8, alpha = 0.7) +
+  geom_point(size = 2) +
+  labs(title = "Evolución de Altura - Todos los Clones",
+       x = "Días después de la siembra",
+       y = "Altura (m)") +
+  theme_classic() +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 15),
+    axis.title = element_text(face = "bold", size = 13),
+    panel.grid.major = element_line(color = "gray90", size = 0.3)
+  )
+
+print(g_evol_todos)
+ggsave("09_Evolucion_altura_todos.png", g_evol_todos, width = 12, height = 7, dpi = 300)
+
+```
+
+# ANÁLISIS DE CORRELACIÓN
+
+```{r}
+cat("\nRealizando análisis de correlación...\n")
+
+vars_numericas <- datos %>%
+  select(Alt_120d, N_tallos, Porc_emergencia, Peso_aereo, 
+         Area_foliar, N_tuberculos, Peso_tuberculos)
+
+cor_matrix <- cor(vars_numericas, use = "complete.obs")
+
+cat("\nMatriz de Correlación:\n")
+print(round(cor_matrix, 3))
+
+png("10_Matriz_correlacion.png", width = 10, height = 10, units = "in", res = 300)
+corrplot(cor_matrix, method = "circle", type = "upper",
+         tl.col = "black", tl.srt = 45, tl.cex = 1.2,
+         addCoef.col = "black", number.cex = 1,
+         col = colorRampPalette(c("#6D9EC1", "white", "#E46726"))(200),
+         title = "Matriz de Correlación entre Variables",
+         mar = c(0,0,2,0))
+dev.off()
+
+```
+
+# TABLA RESUMEN FINAL
+
+```{r}
+cat("\nCreando tabla resumen final...\n")
+
+resumen_final <- data.frame(
+  Clon = lista_estadisticas[["Alt_120d"]]$TRATAMIENTO,
+  Altura_m = round(lista_estadisticas[["Alt_120d"]]$Media, 3),
+  N_Tallos = round(lista_estadisticas[["N_tallos"]]$Media[
+    match(lista_estadisticas[["Alt_120d"]]$TRATAMIENTO, 
+          lista_estadisticas[["N_tallos"]]$TRATAMIENTO)], 1),
+  Emerg_pct = round(lista_estadisticas[["Porc_emergencia"]]$Media[
+    match(lista_estadisticas[["Alt_120d"]]$TRATAMIENTO, 
+          lista_estadisticas[["Porc_emergencia"]]$TRATAMIENTO)], 1),
+  Peso_Aereo_kg = round(lista_estadisticas[["Peso_aereo"]]$Media[
+    match(lista_estadisticas[["Alt_120d"]]$TRATAMIENTO, 
+          lista_estadisticas[["Peso_aereo"]]$TRATAMIENTO)], 3),
+  Area_Foliar_m2 = round(lista_estadisticas[["Area_foliar"]]$Media[
+    match(lista_estadisticas[["Alt_120d"]]$TRATAMIENTO, 
+          lista_estadisticas[["Area_foliar"]]$TRATAMIENTO)], 3),
+  N_Tuberculos = round(lista_estadisticas[["N_tuberculos"]]$Media[
+    match(lista_estadisticas[["Alt_120d"]]$TRATAMIENTO, 
+          lista_estadisticas[["N_tuberculos"]]$TRATAMIENTO)], 1),
+  Peso_Tuberculos_kg = round(lista_estadisticas[["Peso_tuberculos"]]$Media[
+    match(lista_estadisticas[["Alt_120d"]]$TRATAMIENTO, 
+          lista_estadisticas[["Peso_tuberculos"]]$TRATAMIENTO)], 3)
+)
+
+resumen_final <- resumen_final[order(-resumen_final$Peso_Tuberculos_kg), ]
+
+cat("\n===== TABLA RESUMEN FINAL =====\n")
+print(resumen_final, row.names = FALSE)
+
+cat("\n===== TOP 5 CLONES POR RENDIMIENTO =====\n")
+print(head(resumen_final, 5), row.names = FALSE)
+
+```
